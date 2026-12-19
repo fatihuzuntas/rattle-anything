@@ -98,13 +98,63 @@ impl FromStr for ScalarType {
 }
 
 /// A recording value, represented as a JSON unsigned integer or Boolean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
 pub enum Value {
     /// An unsigned integer, with its width determined by the signature.
     UInt(u64),
     /// A Boolean.
     Bool(bool),
+}
+
+/// Reads a [`Value`], and says what is supported when a value isn't.
+///
+/// A derived untagged `Deserialize` only reports "data did not match any
+/// variant of untagged enum Value", which doesn't name the problem.
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+
+        impl serde::de::Visitor<'_> for ValueVisitor {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "an unsigned integer up to {} or a boolean", u64::MAX)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, b: bool) -> Result<Value, E> {
+                Ok(Value::Bool(b))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Value, E> {
+                Ok(Value::UInt(n))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Value, E> {
+                u64::try_from(n).map(Value::UInt).map_err(|_| {
+                    E::custom(format_args!(
+                        "negative number {n}: only unsigned integers (u8 to u64) and booleans are supported"
+                    ))
+                })
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, n: f64) -> Result<Value, E> {
+                Err(E::custom(format_args!(
+                    "{n} is not an unsigned 64-bit integer: write a whole number from 0 to {}, \
+                     without a fraction or exponent",
+                    u64::MAX
+                )))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Value, E> {
+                Err(E::custom(format_args!(
+                    "string {s:?}: write numbers and booleans without quotes"
+                )))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
 }
 
 impl fmt::Display for Value {
@@ -908,6 +958,37 @@ mod tests {
             r#"{"fn":"f","args":[[1]],"ok":1}"#,
         ] {
             assert!(Case::from_json_line(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn unsupported_values_say_what_is_supported() {
+        for (line, wanted) in [
+            (r#"{"fn":"f","args":[0],"ok":-10}"#, "negative number -10"),
+            (
+                r#"{"fn":"f","args":[1.5],"ok":1}"#,
+                "1.5 is not an unsigned 64-bit integer",
+            ),
+            (
+                r#"{"fn":"f","args":[18446744073709551616],"ok":1}"#,
+                "is not an unsigned 64-bit integer",
+            ),
+            (
+                r#"{"fn":"f","args":[1],"ok":"5"}"#,
+                r#"string "5": write numbers"#,
+            ),
+            (
+                r#"{"fn":"f","args":[1],"ok":null}"#,
+                "an unsigned integer up to",
+            ),
+            (
+                r#"{"fn":"f","args":[[1]],"ok":1}"#,
+                "an unsigned integer up to",
+            ),
+        ] {
+            let message = format!("{:#}", Case::from_json_line(line).unwrap_err());
+            assert!(message.contains(wanted), "{line}: {message}");
+            assert!(!message.contains("untagged enum"), "{line}: {message}");
         }
     }
 
