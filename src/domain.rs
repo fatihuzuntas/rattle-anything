@@ -288,8 +288,11 @@ fn capacity_hint(count: usize) -> usize {
 /// Samples up to `count` unique input tuples for `sig` using `seed`.
 ///
 /// If the entire domain fits within `count`, returns the exhaustive enumeration.
-/// Otherwise includes boundary values (`0`, `1`, `max - 1`, `max`) and their ±1 neighbours
-/// before filling the remainder with SplitMix64 pseudo-random tuples.
+/// Otherwise includes at most `count.div_ceil(2)` boundary tuples (core values `0`, `1`,
+/// `max - 1`, `max`, their ±1 neighbours and the midpoints, in [`boundary_tuples`] order)
+/// before filling the remainder with SplitMix64 pseudo-random tuples. Capping the boundaries
+/// leaves room for seeded inputs even when `count` is small, so `--seed` always matters; a
+/// domain whose boundary list already fits under the cap is unchanged.
 pub fn sample(sig: &Sig, count: usize, seed: u64) -> Vec<Vec<Value>> {
     if count == 0 {
         return Vec::new();
@@ -301,8 +304,9 @@ pub fn sample(sig: &Sig, count: usize, seed: u64) -> Vec<Vec<Value>> {
     let mut seen: HashSet<Vec<Value>> = HashSet::with_capacity(capacity_hint(count));
     let mut out: Vec<Vec<Value>> = Vec::with_capacity(capacity_hint(count));
 
+    let boundary_cap = count.div_ceil(2);
     for tuple in boundary_tuples(sig) {
-        if out.len() >= count {
+        if out.len() >= boundary_cap {
             break;
         }
         if seen.insert(tuple.clone()) {
@@ -330,7 +334,9 @@ pub fn sample(sig: &Sig, count: usize, seed: u64) -> Vec<Vec<Value>> {
 ///
 /// - When `exhaustive` is `true`, enumerates the full domain (failing if larger than 2^20).
 /// - When `exhaustive` is `false`, enumerates the full domain if `domain_size <= cases`,
-///   otherwise returns `cases` seeded samples including boundary values and ±1 neighbours.
+///   otherwise returns `cases` seeded samples: at most half the cases are boundary values
+///   and their ±1 neighbours (in [`boundary_tuples`] order) and the rest are seeded random
+///   tuples, so `seed` changes the recording whenever `cases` is smaller than the domain.
 pub fn inputs_for_record(
     sig: &Sig,
     cases: u64,
@@ -650,6 +656,54 @@ mod tests {
             Value::UInt(u32::MAX as u64 - 2),
             Value::Bool(true)
         ]));
+    }
+
+    #[test]
+    fn small_sample_counts_still_depend_on_the_seed() {
+        let s = sig("(x: u8, y: u8) -> u8");
+        let a = sample(&s, 16, 1);
+        let b = sample(&s, 16, 2);
+        assert_eq!(a.len(), 16);
+        assert_eq!(b.len(), 16);
+        assert_eq!(sample(&s, 16, 1), a, "same seed must reproduce");
+        assert_ne!(a, b, "different seeds must differ when --cases is small");
+        assert_eq!(a.iter().collect::<HashSet<_>>().len(), 16);
+
+        let is_boundary_like = |v: &Value| match v {
+            Value::UInt(n) => matches!(*n, 0 | 1 | 2 | 253 | 254 | 255),
+            Value::Bool(_) => true,
+        };
+        assert!(
+            a.iter().any(|tuple| !tuple.iter().all(is_boundary_like)),
+            "a small sample must include non-boundary values for {a:?}"
+        );
+    }
+
+    #[test]
+    fn capped_sample_is_a_boundary_prefix_then_seeded_tuples() {
+        let s = sig("(x: u8, y: u8) -> u8");
+        let boundaries = boundary_tuples(&s);
+        let sampled = sample(&s, 16, 5);
+        assert_eq!(sampled.len(), 16);
+        assert_eq!(&sampled[..8], &boundaries[..8], "boundary order is kept");
+        let kept: HashSet<&Vec<Value>> = boundaries[..8].iter().collect();
+        assert!(
+            sampled[8..].iter().all(|tuple| !kept.contains(tuple)),
+            "the seeded tail must not repeat the capped boundaries"
+        );
+
+        // A three-argument u64 function keeps half of its default 256 cases seeded.
+        let s3 = sig("(x: u64, y: u64, z: u64) -> u64");
+        let sample3 = sample(&s3, 256, 0);
+        let boundary_set: HashSet<Vec<Value>> = boundary_tuples(&s3).into_iter().collect();
+        let seeded = sample3
+            .iter()
+            .filter(|t| !boundary_set.contains(*t))
+            .count();
+        assert!(
+            seeded >= 128,
+            "expected at least 128 seeded inputs, got {seeded}"
+        );
     }
 
     #[test]
