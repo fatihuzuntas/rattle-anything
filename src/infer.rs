@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::cli::{EXIT_PASS, EXIT_USAGE, Global, InferArgs};
-use crate::manifest::{MANIFEST_FILE, Manifest};
+use crate::manifest::Manifest;
 use crate::model::{
     CASES_FILE, CONTRACTS_FILE, Case, Clause, ClauseKind, ClauseStatus, ContractSet,
     OriginalOutcome, ScalarType, Sig, Value, read_cases,
@@ -193,16 +193,14 @@ fn write_pinning_line(writer: &mut impl Write, label: &str, pinning: Pinning) ->
 
 /// Implements the `infer` subcommand.
 pub fn run(g: &Global, _a: &InferArgs) -> Result<i32> {
-    let dir = g
-        .dir
-        .as_deref()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    if !dir.join(MANIFEST_FILE).exists() {
-        eprintln!("error: {} not found", dir.join(MANIFEST_FILE).display());
-        return Ok(EXIT_USAGE);
-    }
-    let report = infer_project(&dir)?;
+    let dir = g.dir.as_deref().unwrap_or_else(|| Path::new("."));
+    let report = match infer_project(dir) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            return Ok(EXIT_USAGE);
+        }
+    };
     report
         .write(io::stdout().lock(), g.json)
         .context("writing infer report")?;
@@ -213,6 +211,11 @@ pub fn run(g: &Global, _a: &InferArgs) -> Result<i32> {
 pub fn infer_project(dir: &Path) -> Result<InferReport> {
     let manifest = Manifest::load(dir)?;
     let cases_path = dir.join(CASES_FILE);
+    ensure!(
+        cases_path.try_exists()?,
+        "{} not found; run `rattle-anything record` first",
+        cases_path.display()
+    );
     let cases = read_cases(&cases_path)?;
     for (index, case) in cases.iter().enumerate() {
         let line = index + 1;

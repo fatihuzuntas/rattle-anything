@@ -172,6 +172,12 @@ where
     );
 
     let manifest = Manifest::load(dir)?;
+    let contracts = dir.join(CONTRACTS_FILE);
+    ensure!(
+        contracts.try_exists()?,
+        "{} not found; run `rattle-anything infer` first",
+        contracts.display()
+    );
     let existing = ContractSet::load(dir)?;
     ensure!(
         !existing.clauses.is_empty(),

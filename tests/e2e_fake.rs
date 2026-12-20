@@ -39,6 +39,57 @@ fn invoke(project: &Path, args: &[&str], expected: i32) -> String {
     text
 }
 
+#[test]
+fn missing_manifest_names_init_in_every_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let expected = format!(
+        "no rattle-anything.toml in {}. Run `rattle-anything init` or pass -C DIR",
+        temp.path().display()
+    );
+    for args in [
+        &["record"][..],
+        &["compare"],
+        &["infer"],
+        &["accept", "--all"],
+        &["prove"],
+        &["gate"],
+    ] {
+        let output = invoke(temp.path(), args, 2);
+        assert!(output.contains(&expected), "{args:?}: {output}");
+    }
+}
+
+#[test]
+fn missing_project_files_name_the_previous_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/max");
+    fs::copy(
+        example.join("rattle-anything.toml"),
+        project.join("rattle-anything.toml"),
+    )
+    .unwrap();
+    for (args, step) in [
+        (&["infer"][..], "record"),
+        (&["accept", "--all"], "infer"),
+        (&["compare"], "record"),
+    ] {
+        let output = invoke(project, args, 2);
+        assert!(
+            output.contains(&format!("run `rattle-anything {step}` first")),
+            "{args:?}: {output}"
+        );
+    }
+
+    copy_tree(&example.join("original"), &project.join("original"));
+    invoke(project, &["record"], 0);
+    let output = invoke(project, &["compare"], 2);
+    assert!(
+        output.contains("run `rattle-anything scaffold` first"),
+        "{output}"
+    );
+}
+
 fn pipeline(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let temp = tempfile::tempdir().unwrap();

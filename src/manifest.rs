@@ -60,8 +60,14 @@ impl Manifest {
     /// Loads and validates a project's manifest.
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join(MANIFEST_FILE);
-        let text =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == ErrorKind::NotFound => bail!(
+                "no {MANIFEST_FILE} in {}. Run `rattle-anything init` or pass -C DIR",
+                dir.display()
+            ),
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
         let manifest: Self =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         manifest

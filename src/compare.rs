@@ -78,6 +78,12 @@ fn run_to(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resul
 fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Result<i32> {
     let dir = global.dir.as_deref().unwrap_or_else(|| Path::new("."));
     let manifest = Manifest::load(dir)?;
+    let lock = dir.join(manifest::LOCK_FILE);
+    ensure!(
+        lock.try_exists()?,
+        "{} not found; run `rattle-anything record` first",
+        lock.display()
+    );
     let stale = record::check_lock(dir, &manifest).context("checking the recording lock")?;
     if !stale.is_empty() {
         return write_error(
@@ -85,7 +91,10 @@ fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resu
             global.json,
             EXIT_FAIL,
             None,
-            &format!("stale recording: {} changed", stale.join(", ")),
+            &format!(
+                "stale recording: {} changed; rerun `rattle-anything record`",
+                stale.join(", ")
+            ),
         );
     }
 
@@ -106,6 +115,12 @@ fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resu
             .with_context(|| format!("{}:{}: invalid case", path.display(), first_line + index))?;
     }
 
+    let workspace = dir.join(WORKSPACE_DIR);
+    ensure!(
+        workspace.is_dir(),
+        "{} not found; run `rattle-anything scaffold` first",
+        workspace.display()
+    );
     let worker = manifest::load_worker(dir, global.worker.as_deref())?;
     let toolchain = toolchain::for_worker(&worker.config)?;
     // A proved build's pin is configuration: checked before anything is staged.
@@ -555,7 +570,10 @@ mod tests {
         let (code, output) = invoke(temp.path(), &["--worker", "", "--json"]);
         assert_eq!(code, EXIT_FAIL, "{output}");
         let data: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(data["error"], "stale recording: cases changed");
+        assert_eq!(
+            data["error"],
+            "stale recording: cases changed; rerun `rattle-anything record`"
+        );
         assert_eq!(data["honesty"], json!([NOT_PROVED]));
     }
 
