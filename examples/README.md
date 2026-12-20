@@ -54,6 +54,8 @@ head -n 1 "$project/cases.jsonl"
 ```
 
 For `{"fn":"larger","args":[3,7]}`, the executable prints `{"ok":7}`.
+The executable runs from its own directory, so a wrapper script can call
+files beside it by relative path.
 Return one response per request in the same order, with either an `ok`
 value or an `error` string. Send diagnostics to stderr so they don't
 become extra responses. Recording needs no Rattle worker.

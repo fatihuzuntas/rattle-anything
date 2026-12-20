@@ -91,10 +91,12 @@ pub fn run_python(
     if let Some(parent) = original_file.parent() {
         cmd.current_dir(parent);
     }
-    run_jsonl_process(cmd, "python driver", func, sig, inputs, timeout)
+    run_jsonl_process(cmd, "python driver", None, func, sig, inputs, timeout)
 }
 
 /// Evaluates `inputs` on an executable speaking the JSONL case protocol.
+///
+/// The executable runs from its own directory, like a Python original.
 ///
 /// Each input is sent as one JSON line `{"fn":"NAME","args":[...]}`.
 /// Each output line must be a JSON object containing either `ok` or `error`
@@ -106,13 +108,23 @@ pub fn run_cmd(
     inputs: &[Vec<Value>],
     timeout: Duration,
 ) -> Result<Vec<Case>> {
-    let program = if executable.components().count() == 1 {
-        Path::new(".").join(executable)
-    } else {
-        executable.to_path_buf()
-    };
-    let cmd = Command::new(program);
-    run_jsonl_process(cmd, "cmd driver", func, sig, inputs, timeout)
+    // A relative program path combined with `current_dir` is resolved differently across
+    // platforms, so make it absolute first.
+    let executable = std::path::absolute(executable)
+        .with_context(|| format!("resolving {}", executable.display()))?;
+    let mut cmd = Command::new(&executable);
+    if let Some(parent) = executable.parent() {
+        cmd.current_dir(parent);
+    }
+    run_jsonl_process(
+        cmd,
+        "cmd driver",
+        Some(&executable),
+        func,
+        sig,
+        inputs,
+        timeout,
+    )
 }
 
 #[derive(Serialize)]
@@ -185,9 +197,22 @@ fn parse_response_line(
     Ok(case)
 }
 
+/// Describes a failed spawn, naming the user's `executable` when that is what was run.
+fn spawn_context(label: &str, executable: Option<&Path>, err: &std::io::Error) -> String {
+    let Some(path) = executable.map(Path::display) else {
+        return format!("spawning {label}");
+    };
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        format!("spawning {label} {path} (is it executable? try: chmod +x {path})")
+    } else {
+        format!("spawning {label} {path}")
+    }
+}
+
 fn run_jsonl_process(
     mut cmd: Command,
     label: &str,
+    executable: Option<&Path>,
     func: &str,
     sig: &Sig,
     inputs: &[Vec<Value>],
@@ -206,7 +231,10 @@ fn run_jsonl_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("spawning {label}"))?;
+        .map_err(|err| {
+            let context = spawn_context(label, executable, &err);
+            anyhow::Error::new(err).context(context)
+        })?;
 
     let stdin = child.stdin.take().expect("stdin was piped");
     let stdout = child.stdout.take().expect("stdout was piped");
@@ -621,6 +649,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_driver_runs_the_original_from_its_own_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("impl.py"),
+            concat!(
+                "import json, sys\n",
+                "for line in sys.stdin:\n",
+                "    x, y = json.loads(line)['args']\n",
+                "    print(json.dumps({'ok': max(x, y)}), flush=True)\n",
+            ),
+        )
+        .unwrap();
+        let wrapper = dir.path().join("run.sh");
+        fs::write(&wrapper, "#!/bin/sh\nexec python3 impl.py\n").unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let s = sig("(x: u8, y: u8) -> u8");
+        let inputs = [vec![Value::UInt(3), Value::UInt(7)]];
+        let cases = run_cmd(&wrapper, "larger", &s, &inputs, DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(cases[0].outcome, OriginalOutcome::Ok(Value::UInt(7)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_driver_names_an_original_that_is_not_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("run.sh");
+        fs::write(&script, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let s = sig("(x: u8) -> u8");
+        let err = run_cmd(&script, "f", &s, &[vec![Value::UInt(1)]], DEFAULT_TIMEOUT).unwrap_err();
+        let hint = format!("chmod +x {}", script.display());
+        assert!(format!("{err:#}").contains(&hint), "{err:#}");
     }
 
     #[cfg(unix)]
