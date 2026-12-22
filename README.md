@@ -135,7 +135,7 @@ This project is a sibling of [rust-anything](https://github.com/erkamyaman/rust-
 - Pure, deterministic functions over unsigned integers up to 64 bits and `bool`, arity 1 to 3. No signed integers, strings or collections.
 - Sources are Python or a `cmd` executable. Rust is not a source.
 - The port is written by hand; there is no proof synthesis. Open goals are printed, never filled in.
-- Inference is template-based (`max`, `min`, projections, constants, bounds, and experimentally one `requires`). It can miss true contracts.
+- [Inference](docs/inference.md) is template-based (`max`, `min`, projections, constants, bounds, clamps, and experimentally one `requires`). It can miss true contracts.
 - The real toolchain needs an x86-64 Linux worker with AVX2 and a multi-hour bootstrap.
 - Unproved builds can corrupt memory. Use a disposable worker.
 

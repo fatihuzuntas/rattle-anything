@@ -11,7 +11,7 @@ init -> record -> scaffold -> compare -> infer -> accept -> prove -> gate
 3. **scaffold** generates the `rattle/` workspace (below). It never overwrites without `--force`.
 4. You write the port in `rattle/port/src/lib.rt`, with no clauses at first.
 5. **compare** replays recorded cases against the port.
-6. **infer** mines the recording for candidate clauses and writes `contracts.toml`.
+6. **infer** mines the recording for candidate clauses and writes `contracts.toml`. [Contract inference](inference.md) lists the templates and the file format.
 7. **accept** installs chosen candidates into the port, freezes them, and regenerates the guard. It is atomic: a failure leaves files untouched.
 8. **prove** runs the proved build on the worker and prints open goals. It never synthesises proofs. `--only PREFIX` is a trial; Rattle names a function in a submodule `module-function`, so `--only util-max` selects `util::max`.
 9. **gate** runs every check.

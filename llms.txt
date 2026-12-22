@@ -9,7 +9,8 @@ Quick start: `cargo install rattle-anything --locked` (or `cargo install --git h
 ## Docs
 
 - [README](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/README.md): overview, install, commands, what is and isn't proved
-- [How it works](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/docs/how-it-works.md): workspace layout, harness protocol, gate checks, contract inference
+- [How it works](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/docs/how-it-works.md): pipeline, workspace layout, outcome matrix, gate checks
+- [Contract inference](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/docs/inference.md): the clause templates, support, pinning, and the contracts.toml format
 - [Honesty](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/docs/honesty.md): the verification statuses and exactly what each one claims
 - [Worker setup](https://raw.githubusercontent.com/fatihuzuntas/rattle-anything/main/docs/worker-setup.md): configuring a local or ssh Rattle worker
 
