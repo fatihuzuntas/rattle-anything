@@ -18,7 +18,7 @@ Staging tars an allowlist of regular files, checks the sha256 remotely and unpac
 
 ## Configuration
 
-A `[worker]` table in `rattle-anything.toml`, or in `~/.config/rattle-anything/config.toml`:
+A `[worker]` table in `rattle-anything.toml`, or in `~/.config/rattle-anything/config.toml`. Unknown keys and tables are rejected in both files:
 
 ```toml
 [worker]

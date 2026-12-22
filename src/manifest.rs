@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -35,6 +36,7 @@ pub enum SourceLang {
 
 /// A project manifest loaded from `rattle-anything.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// The language or protocol used by the original.
     pub lang: SourceLang,
@@ -387,19 +389,50 @@ impl WorkerConfig {
     }
 }
 
+/// The worker tables of either config file, and all that the user file may hold.
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WorkerTables {
     worker: Option<WorkerConfig>,
     #[serde(default)]
     workers: BTreeMap<String, WorkerConfig>,
 }
 
+/// The project file as worker resolution reads it. It may lack the keys that [`Manifest`]
+/// requires, since `doctor` runs without them, but it may not hold others.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectTables {
+    #[serde(rename = "lang")]
+    _lang: Option<IgnoredAny>,
+    #[serde(rename = "file")]
+    _file: Option<IgnoredAny>,
+    #[serde(rename = "fn")]
+    _func: Option<IgnoredAny>,
+    #[serde(rename = "sig")]
+    _sig: Option<IgnoredAny>,
+    #[serde(rename = "port")]
+    _port: Option<IgnoredAny>,
+    worker: Option<WorkerConfig>,
+    #[serde(default)]
+    workers: BTreeMap<String, WorkerConfig>,
+}
+
+impl From<ProjectTables> for WorkerTables {
+    fn from(file: ProjectTables) -> Self {
+        Self {
+            worker: file.worker,
+            workers: file.workers,
+        }
+    }
+}
+
 impl WorkerTables {
-    fn load(path: &Path) -> Result<Self> {
+    fn load<T: DeserializeOwned + Into<Self>>(path: &Path) -> Result<Self> {
         let tables: Self = match fs::read_to_string(path) {
-            Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
-            }
+            Ok(text) => toml::from_str::<T>(&text)
+                .with_context(|| format!("parsing {}", path.display()))?
+                .into(),
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => {
                 return Err(error).with_context(|| format!("reading {}", path.display()));
@@ -527,14 +560,14 @@ fn resolve_worker(
     };
     let name = selection.map(|(name, _)| name);
     let project_file = dir.join(MANIFEST_FILE);
-    let mut found = WorkerTables::load(&project_file)?
+    let mut found = WorkerTables::load::<ProjectTables>(&project_file)?
         .select(name)
         .map(|config| (config, WorkerSource::Project, Some(project_file)));
     if found.is_none()
         && let Some(home) = home
     {
         let user_file = home.join(USER_CONFIG);
-        found = WorkerTables::load(&user_file)?
+        found = WorkerTables::load::<WorkerTables>(&user_file)?
             .select(name)
             .map(|config| (config, WorkerSource::User, Some(user_file)));
     }
@@ -1017,6 +1050,66 @@ mod tests {
         assert!(local.validate().is_err());
         local.rattle_sha256 = Some("A".repeat(64));
         assert!(local.validate().is_ok());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_and_named() {
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let project_path = project.path().join(MANIFEST_FILE);
+        let user_path = home.path().join(USER_CONFIG);
+        fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+        let resolve = || resolve_worker(project.path(), Some(home.path()), None, None);
+
+        // Every key of a manifest, so that `ProjectTables` cannot fall behind `Manifest`.
+        let full = "lang = 'python'\nfile = 'f.py'\nfn = 'f'\nsig = '(x: u8) -> u8'\n\
+                    [port]\nconst_eval = true\n[worker]\nkind = 'fake'\n\
+                    [workers.w]\nkind = 'fake'\n";
+        fs::write(&project_path, full).unwrap();
+        let manifest = Manifest::load(project.path()).unwrap();
+        fs::write(&project_path, toml::to_string(&manifest).unwrap()).unwrap();
+        assert!(resolve().is_ok());
+
+        for (text, key) in [
+            (full.replace("[worker]", "[workr]"), "workr"),
+            (format!("sgi = 'x'\n{full}"), "sgi"),
+        ] {
+            fs::write(&project_path, text).unwrap();
+            for error in [
+                Manifest::load(project.path()).unwrap_err(),
+                resolve().unwrap_err(),
+            ] {
+                let error = format!("{error:#}");
+                assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
+                assert!(error.contains(MANIFEST_FILE), "{error}");
+            }
+        }
+
+        fs::remove_file(&project_path).unwrap();
+        for (text, key) in [
+            ("[workr]\nkind = 'fake'\n", "workr"),
+            // A manifest key has no meaning in the user file.
+            ("lang = 'python'\n[worker]\nkind = 'fake'\n", "lang"),
+        ] {
+            fs::write(&user_path, text).unwrap();
+            let error = format!("{:#}", resolve().unwrap_err());
+            assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
+            assert!(error.contains(&user_path.display().to_string()), "{error}");
+        }
+    }
+
+    #[test]
+    fn example_manifests_load() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let mut loaded = 0;
+        for entry in fs::read_dir(examples).unwrap() {
+            let dir = entry.unwrap().path();
+            if dir.join(MANIFEST_FILE).exists() {
+                Manifest::load(&dir).unwrap();
+                loaded += 1;
+            }
+        }
+        assert!(loaded >= 3, "{loaded}");
     }
 
     #[test]
