@@ -2,6 +2,7 @@
 name = "rattle-anything"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "Port code to Rattle, compare it against the original, then prove its contracts (unofficial)."
 repository = "https://github.com/fatihuzuntas/rattle-anything"

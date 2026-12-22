@@ -21,3 +21,11 @@ jobs:
       - run: cargo run -q --locked -- selftest
       - run: sh scripts/demo-fake.sh
       - run: sh scripts/check-notices.sh
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The rust-version in Cargo.toml. selftest compiles its ports with the same rustc.
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo test --locked
+      - run: cargo run -q --locked -- selftest

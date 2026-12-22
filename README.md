@@ -58,6 +58,8 @@ To run the manual pipeline (`doctor`, `compare`, `gate` and the rest) without Ra
 
 ## Install
 
+Building needs Rust 1.88 or newer. Python originals need `python3` on `PATH`, and the fake toolchain needs `rustc` too.
+
 From [crates.io](https://crates.io/crates/rattle-anything):
 
 ```sh
