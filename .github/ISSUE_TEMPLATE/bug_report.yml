@@ -1,0 +1,33 @@
+name: Bug report
+description: A command fails, or says something that is not true
+labels: [bug]
+body:
+  - type: textarea
+    id: commands
+    attributes:
+      label: What did you run?
+      description: The commands, and the original function if it is short.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What did it print?
+      description: The whole output. Add `--json` output if you have it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      placeholder: rattle-anything 0.1.0, rustc 1.88.0, Ubuntu 24.04, fake worker
+    validations:
+      required: true

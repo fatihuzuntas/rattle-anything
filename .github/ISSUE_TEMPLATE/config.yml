@@ -1,0 +1,7 @@
+contact_links:
+  - name: A cheat that passes the gate
+    url: https://github.com/fatihuzuntas/rattle-anything/security/advisories/new
+    about: A port that gets `pass` or `proved` without deserving it is a security bug. Report it privately.
+  - name: A problem in Rattle itself
+    url: https://github.com/anthropics/rattle/issues
+    about: Rattle is a separate project.

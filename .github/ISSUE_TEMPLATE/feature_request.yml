@@ -1,0 +1,16 @@
+name: Feature request
+description: Something you want to port, record or infer and cannot
+labels: [enhancement]
+body:
+  - type: textarea
+    id: case
+    attributes:
+      label: What are you trying to do?
+      description: A real function you want to port helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: Commands and output as you would like to see them.
