@@ -670,6 +670,29 @@ fn sums_cover_everything(evidence: &Path) {
 
 #[cfg(unix)]
 #[test]
+fn the_committed_evidence_matches_its_checksums() {
+    let mut runs = Vec::new();
+    let mut stack = vec![repo().join("evidence")];
+    while let Some(folder) = stack.pop() {
+        if folder.join("SHA256SUMS").is_file() {
+            runs.push(folder.clone());
+        }
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    assert!(!runs.is_empty(), "no SHA256SUMS under evidence/");
+    for run in runs {
+        println!("checking {}", run.display());
+        sums_cover_everything(&run);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn the_demo_keeps_complete_evidence_without_local_paths() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
