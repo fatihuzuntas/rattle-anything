@@ -191,6 +191,35 @@ fn div_pipeline() {
     pipeline("div");
 }
 
+#[test]
+fn record_json_counts_do_not_use_error_key() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let example = root.join("examples/max");
+    fs::create_dir_all(&project).unwrap();
+    fs::copy(
+        example.join("rattle-anything.toml"),
+        project.join("rattle-anything.toml"),
+    )
+    .unwrap();
+    copy_tree(&example.join("original"), &project.join("original"));
+    let text = invoke(&project, &["record", "--json"], 0);
+    let report: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    for key in ["total_cases", "ok_cases", "error_cases"] {
+        assert!(report.get(key).is_some(), "missing key {key}: {report}");
+    }
+    assert!(report.get("error").is_none(), "unexpected key error: {report}");
+    assert!(report.get("cases").is_none(), "unexpected key cases: {report}");
+    assert!(report.get("ok").is_none(), "unexpected key ok: {report}");
+    let total = report["total_cases"].as_u64().unwrap();
+    assert_eq!(
+        total,
+        report["ok_cases"].as_u64().unwrap() + report["error_cases"].as_u64().unwrap(),
+        "{report}"
+    );
+}
+
 fn check_notices(root: &Path) -> Output {
     Command::new("sh")
         .arg(root.join("scripts/check-notices.sh"))

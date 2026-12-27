@@ -131,9 +131,9 @@ pub fn run_with_timeout(global: &Global, args: &RecordArgs, base: Duration) -> R
         println!(
             "{}",
             serde_json::json!({
-                "cases": first.len(),
-                "ok": ok_count,
-                "error": error_count,
+                "total_cases": first.len(),
+                "ok_cases": ok_count,
+                "error_cases": error_count,
                 "seed": seed,
                 "exhaustive": exhaustive,
                 "cases_file": cases_path,
