@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use crate::cli::{CompareArgs, EXIT_FAIL, EXIT_PASS, EXIT_USAGE, EXIT_WORKER, Global};
-use crate::manifest::{self, Manifest, WorkerKind};
+use crate::manifest::{self, Manifest, ResolvedWorker, WorkerKind};
 use crate::model::{
     CASES_FILE, CONTRACTS_FILE, Case, ClauseStatus, ContractSet, OriginalOutcome, Outcome, Sig,
     read_cases, wire_args,
@@ -63,11 +63,13 @@ pub fn run(global: &Global, args: &CompareArgs) -> Result<i32> {
 }
 
 fn run_to(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Result<i32> {
-    match compare(global, args, output) {
+    let mut resolved = None;
+    match compare(global, args, output, &mut resolved) {
         Ok(code) => Ok(code),
         Err(error) => write_error(
             output,
             global.json,
+            resolved.as_ref(),
             error_code(&error, EXIT_USAGE),
             None,
             &format!("{error:#}"),
@@ -75,7 +77,12 @@ fn run_to(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resul
     }
 }
 
-fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Result<i32> {
+fn compare(
+    global: &Global,
+    args: &CompareArgs,
+    output: &mut impl Write,
+    resolved: &mut Option<ResolvedWorker>,
+) -> Result<i32> {
     let dir = global.dir.as_deref().unwrap_or_else(|| Path::new("."));
     let manifest = Manifest::load(dir)?;
     let lock = dir.join(manifest::LOCK_FILE);
@@ -89,6 +96,7 @@ fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resu
         return write_error(
             output,
             global.json,
+            None,
             EXIT_FAIL,
             None,
             &format!(
@@ -121,7 +129,7 @@ fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resu
         "{} not found; run `rattle-anything scaffold` first",
         workspace.display()
     );
-    let worker = manifest::load_worker(dir, global.worker.as_deref())?;
+    let worker = resolved.insert(manifest::load_worker(dir, global.worker.as_deref())?);
     let toolchain = toolchain::for_worker(&worker.config)?;
     // A proved build's pin is configuration: checked before anything is staged.
     if args.proved && worker.config.kind != WorkerKind::Fake {
@@ -134,14 +142,7 @@ fn compare(global: &Global, args: &CompareArgs, output: &mut impl Write) -> Resu
         first_line,
         show: usize::try_from(args.show).unwrap_or(usize::MAX),
     };
-    compare_with(
-        dir,
-        comparison,
-        worker.config.kind,
-        &*toolchain,
-        global.json,
-        output,
-    )
+    compare_with(dir, comparison, worker, &*toolchain, global.json, output)
 }
 
 struct Comparison<'a> {
@@ -156,18 +157,22 @@ struct Comparison<'a> {
 fn compare_with(
     dir: &Path,
     args: Comparison<'_>,
-    worker: WorkerKind,
+    worker: &ResolvedWorker,
     toolchain: &dyn Toolchain,
     json: bool,
     output: &mut impl Write,
 ) -> Result<i32> {
+    let mut fail = |code, report, message: &str| {
+        write_error(output, json, Some(worker), code, report, message)
+    };
+    let kind = worker.config.kind;
     let mode = if args.proved {
         BuildMode::Proved
     } else {
         BuildMode::Unproved
     };
     // A real proved build is bound to the project as staged: contracts and workspace.
-    let snapshot = if mode == BuildMode::Proved && worker != WorkerKind::Fake {
+    let snapshot = if mode == BuildMode::Proved && kind != WorkerKind::Fake {
         Some(prove::project_fingerprint(dir)?)
     } else {
         None
@@ -183,14 +188,8 @@ fn compare_with(
         Err(error) => {
             let code = error_code(&error, EXIT_FAIL);
             let report = (code == EXIT_FAIL)
-                .then(|| Report::new(Behavior::Fail, verification(worker, mode, None, None)));
-            return write_error(
-                output,
-                json,
-                code,
-                report,
-                &format!("staging the workspace: {error:#}"),
-            );
+                .then(|| Report::new(Behavior::Fail, verification(kind, mode, None, None)));
+            return fail(code, report, &format!("staging the workspace: {error:#}"));
         }
     };
     let build = staged.build(mode.clone()).context("building the harness")?;
@@ -198,27 +197,25 @@ fn compare_with(
     report.checked = build.checked;
 
     if !build.success {
-        report.verification = verification(worker, mode, Some(&build), None);
+        report.verification = verification(kind, mode, Some(&build), None);
         let error = format!("harness build failed\n{}", build.log.trim_end());
-        return write_error(output, json, EXIT_FAIL, Some(report), error.trim_end());
+        return fail(EXIT_FAIL, Some(report), error.trim_end());
     }
     // Contracts are read only for a real proved build, the one status they decide.
     let accepted = match &snapshot {
         Some(snapshot) if build.real_proved => match accepted_and_frozen(dir, snapshot) {
             Ok(accepted) => Some(accepted),
             Err(error) => {
-                return write_error(output, json, EXIT_FAIL, Some(report), &format!("{error:#}"));
+                return fail(EXIT_FAIL, Some(report), &format!("{error:#}"));
             }
         },
         _ => None,
     };
-    report.verification = verification(worker, mode, Some(&build), accepted);
+    report.verification = verification(kind, mode, Some(&build), accepted);
     let results = match replay(&*staged, args.sig, args.cases) {
         Ok(results) => results,
         Err(error) => {
-            return write_error(
-                output,
-                json,
+            return fail(
                 error_code(&error, EXIT_FAIL),
                 Some(report),
                 &format!("replaying cases: {error:#}"),
@@ -241,6 +238,7 @@ fn compare_with(
 
     if json {
         let mut data = report_json(report)?;
+        data["worker"] = json!(worker.to_string());
         data["matched"] = json!(matched);
         data["total"] = json!(results.len());
         if let Some((line, result)) = shown.first() {
@@ -254,6 +252,7 @@ fn compare_with(
         }
         writeln!(output, "{data}")?;
     } else {
+        writeln!(output, "{worker}")?;
         writeln!(output, "{matched}/{} cases match", results.len())?;
         if let Some((line, result)) = shown.first() {
             writeln!(output, "first {}", mismatch_text(*line, result))?;
@@ -361,6 +360,7 @@ fn error_code(error: &anyhow::Error, fallback: i32) -> i32 {
 fn write_error(
     output: &mut impl Write,
     json: bool,
+    worker: Option<&ResolvedWorker>,
     code: i32,
     report: Option<Report>,
     message: &str,
@@ -370,9 +370,15 @@ fn write_error(
             Some(report) => report_json(report)?,
             None => json!({ "honesty": [NOT_PROVED] }),
         };
+        if let Some(worker) = worker {
+            data["worker"] = json!(worker.to_string());
+        }
         data["error"] = json!(message);
         writeln!(output, "{data}")?;
     } else {
+        if let Some(worker) = worker {
+            writeln!(output, "{worker}")?;
+        }
         eprintln!("error: {message}");
         match report {
             Some(report) => report.write(output, false)?,
@@ -407,6 +413,12 @@ mod tests {
     use crate::report::SIMULATED;
     use crate::scaffold::{self, PORT_LIB};
     use crate::selftest::Project;
+
+    fn fake_worker(dir: &Path) -> String {
+        manifest::load_worker(dir, Some("fake"))
+            .unwrap()
+            .to_string()
+    }
 
     fn examples() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")
@@ -492,12 +504,13 @@ mod tests {
     #[test]
     fn max_matches_the_full_recording_and_one_selected_case() {
         let temp = prepare("max");
+        let worker = fake_worker(temp.path());
         let (code, output) = invoke(temp.path(), &["--worker", "fake"]);
         assert_eq!(code, EXIT_PASS, "{output}");
         assert_eq!(
             output,
             format!(
-                "256/256 cases match\nbehavior: pass\nverification: simulated\n{SIMULATED}\n{NOT_PROVED}\n"
+                "{worker}\n256/256 cases match\nbehavior: pass\nverification: simulated\n{SIMULATED}\n{NOT_PROVED}\n"
             )
         );
 
@@ -510,6 +523,7 @@ mod tests {
         assert_eq!(
             data,
             json!({
+                "worker": worker,
                 "matched": 1,
                 "total": 1,
                 "behavior": "pass",
@@ -599,7 +613,11 @@ mod tests {
         };
         let status =
             format!("behavior: fail\nverification: simulated\n{SIMULATED}\n{NOT_PROVED}\n");
-        let head = format!("{matching}/256 cases match\nfirst {}", line(&wrong[0]));
+        let worker = fake_worker(temp.path());
+        let head = format!(
+            "{worker}\n{matching}/256 cases match\nfirst {}",
+            line(&wrong[0])
+        );
 
         // Without the flag nothing but the first mismatch is printed.
         for flags in [
@@ -726,6 +744,7 @@ mod tests {
             data["error"],
             "stale recording: cases changed; rerun `rattle-anything record`"
         );
+        assert!(data.get("worker").is_none());
         assert_eq!(data["honesty"], json!([NOT_PROVED]));
     }
 
@@ -758,6 +777,13 @@ mod tests {
         let (code, output) = invoke(temp.path(), &["--worker", "unavailable", "--json"]);
         assert_eq!(code, EXIT_WORKER, "{output}");
         assert!(output.contains("Rattle module missing"));
+        let data: Value = serde_json::from_str(&output).unwrap();
+        let worker = manifest::load_worker(temp.path(), Some("unavailable")).unwrap();
+        assert_eq!(data["worker"], worker.to_string());
+
+        let (code, output) = invoke(temp.path(), &["--worker", "unavailable", "--proved"]);
+        assert_eq!(code, EXIT_USAGE, "{output}");
+        assert_eq!(output, format!("{worker}\n{NOT_PROVED}\n"));
     }
 
     fn empty_rattle_root(dir: &Path) -> PathBuf {
@@ -876,6 +902,7 @@ mod tests {
         let data: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(data["behavior"], "fail");
         assert_eq!(data["verification"], "simulated");
+        assert_eq!(data["worker"], fake_worker(temp.path()));
         assert!(
             data["error"]
                 .as_str()
@@ -1028,7 +1055,13 @@ mod tests {
             show: 1,
         };
         let mut output = Vec::new();
-        let code = compare_with(dir, args, worker, mock, true, &mut output).unwrap();
+        let worker = ResolvedWorker {
+            name: worker.as_str().into(),
+            source: manifest::WorkerSource::Flag,
+            file: None,
+            config: manifest::WorkerConfig::new(worker),
+        };
+        let code = compare_with(dir, args, &worker, mock, true, &mut output).unwrap();
         (code, serde_json::from_slice(&output).unwrap())
     }
 
