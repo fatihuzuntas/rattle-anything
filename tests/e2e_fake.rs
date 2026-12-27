@@ -209,8 +209,14 @@ fn record_json_counts_do_not_use_error_key() {
     for key in ["total_cases", "ok_cases", "error_cases"] {
         assert!(report.get(key).is_some(), "missing key {key}: {report}");
     }
-    assert!(report.get("error").is_none(), "unexpected key error: {report}");
-    assert!(report.get("cases").is_none(), "unexpected key cases: {report}");
+    assert!(
+        report.get("error").is_none(),
+        "unexpected key error: {report}"
+    );
+    assert!(
+        report.get("cases").is_none(),
+        "unexpected key cases: {report}"
+    );
     assert!(report.get("ok").is_none(), "unexpected key ok: {report}");
     let total = report["total_cases"].as_u64().unwrap();
     assert_eq!(
