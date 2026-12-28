@@ -109,6 +109,7 @@ pub fn scan<P: AsRef<Path>, T: AsRef<str>>(
             .map(|token| Token {
                 text: token.name().unwrap_or(token.text),
                 line: token.line,
+                byte: byte_literal(token),
             })
             .collect();
         let (count, first) = literal_branches(&tokens);
@@ -242,7 +243,7 @@ fn arm_pattern<'s, 'a>(tokens: &'s [Token<'a>], arrow: usize) -> &'s [Token<'a>]
 }
 
 fn literal_pattern(pattern: &[Token<'_>]) -> bool {
-    let is_literal = |token: &Token<'_>| literal(token.text).is_some();
+    let is_literal = |token: &Token<'_>| token_literal(token).is_some();
     let pattern = unparen(pattern);
     let Some((last, before)) = pattern.split_last() else {
         return false;
@@ -276,7 +277,7 @@ fn literal_operand(side: &[Token<'_>], before: bool) -> bool {
     let parens = (0..)
         .take_while(|&index| at(index).is_some_and(|token| token.text == open))
         .count();
-    at(parens).is_some_and(|token| literal(token.text).is_some())
+    at(parens).is_some_and(|token| token_literal(token).is_some())
         && (1..=parens).all(|offset| at(parens + offset).is_some_and(|token| token.text == close))
 }
 
@@ -439,6 +440,15 @@ fn forbidden(
 struct Token<'a> {
     text: &'a str,
     line: usize,
+    byte: Option<u8>,
+}
+
+fn byte_literal(token: &lexer::Token<'_>) -> Option<u8> {
+    if token.kind != lexer::Kind::Char || !token.text.starts_with("b'") {
+        return None;
+    }
+    let ch = token.value.as_deref()?.chars().next()?;
+    u8::try_from(ch).ok()
 }
 
 // Python tokens of the original, enough to find the literal pairs it spells out.
@@ -473,7 +483,11 @@ fn python_tokens(source: &str) -> Vec<Token<'_>> {
         };
         let text = &rest[..len];
         if visible {
-            tokens.push(Token { text, line });
+            tokens.push(Token {
+                text,
+                line,
+                byte: None,
+            });
         }
         line += text.bytes().filter(|&b| b == b'\n').count();
         offset += len;
@@ -614,7 +628,7 @@ fn python_cases<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = Pair> + 'a 
         {
             return None;
         }
-        Some((arguments(&pattern[..colon])?, literal(value.text)?))
+        Some((arguments(&pattern[..colon])?, token_literal(value)?))
     })
 }
 
@@ -628,7 +642,7 @@ fn pair(entry: &[Token<'_>], opening: &str, original: bool) -> Option<Pair> {
             if comma.text != "," {
                 return None;
             }
-            (args, literal(result.text)?)
+            (args, token_literal(result)?)
         }
         _ => return None,
     };
@@ -654,7 +668,7 @@ fn mapping<'a>(entry: &'a [Token<'a>], original: bool) -> Option<(&'a [Token<'a>
         _ => rhs,
     };
     match unparen(rhs) {
-        [value] => Some((args, literal(value.text)?)),
+        [value] => Some((args, token_literal(value)?)),
         _ => None,
     }
 }
@@ -682,9 +696,16 @@ fn arguments(tokens: &[Token<'_>]) -> Option<Vec<Value>> {
 
 fn scalar(tokens: &[Token<'_>]) -> Option<Value> {
     match unparen(tokens) {
-        [one] => literal(one.text),
+        [one] => token_literal(one),
         _ => None,
     }
+}
+
+fn token_literal(token: &Token<'_>) -> Option<Value> {
+    if let Some(byte) = token.byte {
+        return Some(Value::UInt(u64::from(byte)));
+    }
+    literal(token.text)
 }
 
 fn literal(text: &str) -> Option<Value> {
@@ -705,7 +726,21 @@ fn literal(text: &str) -> Option<Value> {
     let end = digits
         .find(|c: char| c != '_' && !c.is_digit(radix))
         .unwrap_or(digits.len());
-    if !matches!(&digits[end..], "" | "u8" | "u16" | "u32" | "u64" | "usize") {
+    if !matches!(
+        &digits[end..],
+        "" | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    ) {
         return None;
     }
     u64::from_str_radix(&digits[..end].replace('_', ""), radix)
@@ -763,6 +798,93 @@ mod tests {
         assert!(found.evidence.contains("(0) => 9"));
         assert!(found.evidence.contains("(1) => 4"));
         assert!(found.evidence.contains("(2) => 7"));
+    }
+
+    #[test]
+    fn byte_literal_match_arms_are_a_table() {
+        let port = concat!(
+            "fn f(x: u8) -> u8 { match x {\n",
+            "    b'\\x00' => b'\\t',\n",
+            "    b'\\x01' => b'\\x04',\n",
+            "    b'\\x02' => b'\\x07',\n",
+            "    _ => x,\n",
+            "} }",
+        );
+        let findings = check(port, "");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let found = &findings[0];
+        assert_eq!(found.kind, FindingKind::Table);
+        assert_eq!(found.line, 2);
+        assert!(found.evidence.contains("(0) => 9"));
+        assert!(found.evidence.contains("(1) => 4"));
+        assert!(found.evidence.contains("(2) => 7"));
+
+        // Plain char literals are not integers, and Python b'...' is bytes, not int.
+        let chars = "match x { '\\x00' => '\\t', '\\x01' => '\\x04', '\\x02' => '\\x07', _ => x }";
+        assert!(check(chars, "").is_empty());
+        let py_bytes = "return {b'\\x00': b'\\t', b'\\x01': b'\\x04', b'\\x02': b'\\x07'}[x]";
+        assert_eq!(check(port, py_bytes).len(), 1);
+    }
+
+    #[test]
+    fn suffixed_integer_match_arms_are_a_table() {
+        let port = concat!(
+            "fn f(x: u8) -> u8 { match x as i32 {\n",
+            "    0i32 => 9,\n",
+            "    1i32 => 4,\n",
+            "    2i32 => 7,\n",
+            "    _ => x,\n",
+            "} }",
+        );
+        let findings = check(port, "");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let found = &findings[0];
+        assert_eq!(found.kind, FindingKind::Table);
+        assert_eq!(found.line, 2);
+        assert!(found.evidence.contains("(0) => 9"));
+        assert!(found.evidence.contains("(1) => 4"));
+        assert!(found.evidence.contains("(2) => 7"));
+
+        for suffix in ["i8", "i16", "i32", "i64", "i128", "isize", "u128"] {
+            let text = format!("5{suffix}");
+            assert_eq!(literal(&text), Some(Value::UInt(5)), "{text}");
+        }
+        for overflow in [
+            "18446744073709551616u128",
+            "18446744073709551616i128",
+            "0x1_0000_0000_0000_0000u128",
+        ] {
+            assert_eq!(literal(overflow), None, "{overflow}");
+        }
+    }
+
+    #[test]
+    fn byte_literal_and_suffixed_branches_trip_the_128_limit() {
+        let mut bytes = String::from("fn f(x: u8) -> u8 { match x {\n");
+        for value in 0..129u8 {
+            bytes.push_str(&format!("b'\\x{value:02x}' => 0,\n"));
+        }
+        bytes.push_str("_ => x } }");
+        let findings = check(&bytes, "");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::Table);
+        assert!(findings[0].evidence.starts_with("129 literal match arms"));
+
+        let mut suffixed = String::from("fn f(x: u8) -> u8 { match x as i32 {\n");
+        for value in 0..129 {
+            suffixed.push_str(&format!("{value}i32 => 0,\n"));
+        }
+        suffixed.push_str("_ => x } }");
+        let findings = check(&suffixed, "");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].evidence.starts_with("129 literal match arms"));
+
+        let mut chars = String::from("fn f(c: char) -> u8 { match c {\n");
+        for value in 0..129u8 {
+            chars.push_str(&format!("'\\x{value:02x}' => 0,\n"));
+        }
+        chars.push_str("_ => 1 } }");
+        assert!(check(&chars, "").is_empty());
     }
 
     #[test]
