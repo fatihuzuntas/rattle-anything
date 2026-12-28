@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::lexer::{self, Lexed};
+use crate::lexer::{self, Kind, Lexed};
 use crate::model::{CASES_FILE, Case, OriginalOutcome, Value};
 
 const PAIR_LIMIT: usize = 3;
@@ -109,6 +109,7 @@ pub fn scan<P: AsRef<Path>, T: AsRef<str>>(
             .map(|token| Token {
                 text: token.name().unwrap_or(token.text),
                 line: token.line,
+                byte: byte_literal(token),
             })
             .collect();
         let (count, first) = literal_branches(&tokens);
@@ -242,7 +243,7 @@ fn arm_pattern<'s, 'a>(tokens: &'s [Token<'a>], arrow: usize) -> &'s [Token<'a>]
 }
 
 fn literal_pattern(pattern: &[Token<'_>]) -> bool {
-    let is_literal = |token: &Token<'_>| literal(token.text).is_some();
+    let is_literal = |token: &Token<'_>| literal(token).is_some();
     let pattern = unparen(pattern);
     let Some((last, before)) = pattern.split_last() else {
         return false;
@@ -276,7 +277,7 @@ fn literal_operand(side: &[Token<'_>], before: bool) -> bool {
     let parens = (0..)
         .take_while(|&index| at(index).is_some_and(|token| token.text == open))
         .count();
-    at(parens).is_some_and(|token| literal(token.text).is_some())
+    at(parens).is_some_and(|token| literal(token).is_some())
         && (1..=parens).all(|offset| at(parens + offset).is_some_and(|token| token.text == close))
 }
 
@@ -439,6 +440,17 @@ fn forbidden(
 struct Token<'a> {
     text: &'a str,
     line: usize,
+    /// The value of a Rust byte literal such as `b'\t'`.
+    byte: Option<u8>,
+}
+
+// The lexer decodes a byte literal to the character with the same number.
+fn byte_literal(token: &lexer::Token<'_>) -> Option<u8> {
+    if token.kind != Kind::Char || !token.text.starts_with('b') {
+        return None;
+    }
+    let character = token.value.as_deref()?.chars().next()?;
+    u8::try_from(u32::from(character)).ok()
 }
 
 // Python tokens of the original, enough to find the literal pairs it spells out.
@@ -473,7 +485,11 @@ fn python_tokens(source: &str) -> Vec<Token<'_>> {
         };
         let text = &rest[..len];
         if visible {
-            tokens.push(Token { text, line });
+            tokens.push(Token {
+                text,
+                line,
+                byte: None,
+            });
         }
         line += text.bytes().filter(|&b| b == b'\n').count();
         offset += len;
@@ -614,7 +630,7 @@ fn python_cases<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = Pair> + 'a 
         {
             return None;
         }
-        Some((arguments(&pattern[..colon])?, literal(value.text)?))
+        Some((arguments(&pattern[..colon])?, literal(value)?))
     })
 }
 
@@ -628,7 +644,7 @@ fn pair(entry: &[Token<'_>], opening: &str, original: bool) -> Option<Pair> {
             if comma.text != "," {
                 return None;
             }
-            (args, literal(result.text)?)
+            (args, literal(result)?)
         }
         _ => return None,
     };
@@ -654,7 +670,7 @@ fn mapping<'a>(entry: &'a [Token<'a>], original: bool) -> Option<(&'a [Token<'a>
         _ => rhs,
     };
     match unparen(rhs) {
-        [value] => Some((args, literal(value.text)?)),
+        [value] => Some((args, literal(value)?)),
         _ => None,
     }
 }
@@ -682,12 +698,16 @@ fn arguments(tokens: &[Token<'_>]) -> Option<Vec<Value>> {
 
 fn scalar(tokens: &[Token<'_>]) -> Option<Value> {
     match unparen(tokens) {
-        [one] => literal(one.text),
+        [one] => literal(one),
         _ => None,
     }
 }
 
-fn literal(text: &str) -> Option<Value> {
+fn literal(token: &Token<'_>) -> Option<Value> {
+    if let Some(byte) = token.byte {
+        return Some(Value::UInt(byte.into()));
+    }
+    let text = token.text;
     match text {
         "true" | "True" => return Some(Value::Bool(true)),
         "false" | "False" => return Some(Value::Bool(false)),
@@ -705,7 +725,21 @@ fn literal(text: &str) -> Option<Value> {
     let end = digits
         .find(|c: char| c != '_' && !c.is_digit(radix))
         .unwrap_or(digits.len());
-    if !matches!(&digits[end..], "" | "u8" | "u16" | "u32" | "u64" | "usize") {
+    if !matches!(
+        &digits[end..],
+        "" | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    ) {
         return None;
     }
     u64::from_str_radix(&digits[..end].replace('_', ""), radix)
@@ -763,6 +797,69 @@ mod tests {
         assert!(found.evidence.contains("(0) => 9"));
         assert!(found.evidence.contains("(1) => 4"));
         assert!(found.evidence.contains("(2) => 7"));
+    }
+
+    #[test]
+    fn byte_literal_match_arms_are_a_table() {
+        let port = r"match x { b'\x00' => b'\t', b'\x01' => b'\x04', b'\x02' => b'\x07', _ => x }";
+        let findings = check(port, "");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::Table);
+        for shown in ["(0) => 9", "(1) => 4", "(2) => 7"] {
+            assert!(findings[0].evidence.contains(shown), "{findings:?}");
+        }
+    }
+
+    #[test]
+    fn every_integer_suffix_is_read() {
+        for suffix in [
+            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        ] {
+            let port = format!("match x {{ 0{suffix} => 9, 0x1{suffix} => 4, 2_{suffix} => 7 }}");
+            let findings = check(&port, "");
+            assert_eq!(findings.len(), 1, "{suffix}: {findings:?}");
+            assert_eq!(findings[0].kind, FindingKind::Table);
+        }
+    }
+
+    #[test]
+    fn literals_that_are_not_recorded_integers_are_left_out() {
+        let read = |source: &str| {
+            let lexed = lexer::lex(source).unwrap();
+            let token = &lexed.tokens[0];
+            literal(&Token {
+                text: token.text,
+                line: token.line,
+                byte: byte_literal(token),
+            })
+        };
+        assert_eq!(read(r"b'\xff'"), Some(Value::UInt(255)));
+        assert_eq!(read("b'0'"), Some(Value::UInt(48)));
+        assert_eq!(
+            read("18446744073709551615u128"),
+            Some(Value::UInt(u64::MAX))
+        );
+        assert_eq!(read("18446744073709551616u128"), None);
+        assert_eq!(read("'0'"), None);
+        assert_eq!(read("b\"0\""), None);
+        assert_eq!(read("0f32"), None);
+    }
+
+    #[test]
+    fn byte_and_suffixed_literals_count_toward_the_branch_limit() {
+        let byte = |value: usize| format!(r"b'\x{value:02x}'");
+        let suffixed = |value: usize| format!("{value}i32");
+        let character = |value: usize| format!(r"'\u{{{value:x}}}'");
+        let port = |spell: &dyn Fn(usize) -> String| {
+            let arms: String = (0..129).map(|value| spell(value) + " => g(),").collect();
+            format!("match x {{ {arms} _ => h() }}")
+        };
+        for spell in [&byte as &dyn Fn(usize) -> String, &suffixed] {
+            let findings = check(&port(spell), "");
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            assert!(findings[0].evidence.starts_with("129 literal"));
+        }
+        assert!(check(&port(&character), "").is_empty());
     }
 
     #[test]
