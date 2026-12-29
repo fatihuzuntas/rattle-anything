@@ -21,6 +21,7 @@ pub const EXIT_WORKER: i32 = 3;
 #[command(
     name = "rattle-anything",
     version,
+    after_help = "Exit codes: 0 pass, 1 check failed, 2 usage or configuration error, 3 worker unavailable.",
     about = "Port code to Rattle, compare it against the original, then prove its contracts (unofficial)."
 )]
 pub struct Cli {
@@ -35,7 +36,8 @@ pub struct Global {
     /// Project directory.
     #[arg(short = 'C', global = true, value_name = "DIR")]
     pub dir: Option<PathBuf>,
-    /// Worker name from the configuration.
+    /// Worker profile or backend (fake, local, ssh). Overrides RATTLE_ANYTHING_WORKER.
+    /// Used by compare, prove, gate and doctor. The fake worker needs no configuration.
     #[arg(long, global = true, value_name = "NAME")]
     pub worker: Option<String>,
     /// Machine-readable output.
@@ -211,6 +213,21 @@ pub fn main_exit() -> i32 {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn help_explains_worker_selection_and_exit_codes() {
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("RATTLE_ANYTHING_WORKER"));
+        assert!(help.contains("Exit codes:"));
+        for code in [
+            "0 pass",
+            "1 check failed",
+            "2 usage",
+            "3 worker unavailable",
+        ] {
+            assert!(help.contains(code), "missing {code} in {help}");
+        }
+    }
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(std::iter::once("rattle-anything").chain(args.iter().copied()))
