@@ -8,11 +8,12 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::cli::{EXIT_PASS, EXIT_USAGE, Global, InferArgs};
-use crate::manifest::Manifest;
+use crate::manifest::{LOCK_FILE, Manifest};
 use crate::model::{
     CASES_FILE, CONTRACTS_FILE, Case, Clause, ClauseKind, ClauseStatus, ContractSet,
     OriginalOutcome, ScalarType, Sig, Value, read_cases,
 };
+use crate::record;
 use crate::report::NOT_PROVED;
 
 /// Notice stating the epistemic limit of contract inference.
@@ -216,6 +217,14 @@ pub fn infer_project(dir: &Path) -> Result<InferReport> {
         "{} not found; run `rattle-anything record` first",
         cases_path.display()
     );
+    if dir.join(LOCK_FILE).try_exists()? {
+        let stale = record::check_lock(dir, &manifest).context("checking the recording lock")?;
+        ensure!(
+            stale.is_empty(),
+            "stale recording: {} changed; rerun `rattle-anything record`",
+            stale.join(", ")
+        );
+    }
     let cases = read_cases(&cases_path)?;
     for (index, case) in cases.iter().enumerate() {
         let line = index + 1;
@@ -2233,5 +2242,43 @@ mod tests {
         .unwrap();
         assert!(infer_project(empty.path()).is_err());
         assert!(!empty.path().join(CONTRACTS_FILE).exists());
+    }
+
+    #[test]
+    fn infer_refuses_a_stale_recording() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = Manifest {
+            lang: SourceLang::Python,
+            file: PathBuf::from("max.py"),
+            func: "max".to_owned(),
+            sig: "(x: u8, y: u8) -> u8".parse().unwrap(),
+            port: Default::default(),
+            worker: None,
+            workers: Default::default(),
+        };
+        manifest.create(dir).unwrap();
+        let original = manifest.original_path(dir);
+        fs::write(&original, "def max(x, y):\n    return x if x >= y else y\n").unwrap();
+        let cli = Cli::try_parse_from([
+            "rattle-anything",
+            "-C",
+            dir.to_str().unwrap(),
+            "record",
+            "--cases",
+            "32",
+        ])
+        .unwrap();
+        assert_eq!(dispatch(&cli).unwrap(), EXIT_PASS);
+        infer_project(dir).unwrap();
+        let before = fs::read(dir.join(CONTRACTS_FILE)).unwrap();
+
+        fs::write(&original, "def max(x, y):\n    return 7\n").unwrap();
+        let err = infer_project(dir).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "stale recording: original changed; rerun `rattle-anything record`"
+        );
+        assert_eq!(fs::read(dir.join(CONTRACTS_FILE)).unwrap(), before);
     }
 }
