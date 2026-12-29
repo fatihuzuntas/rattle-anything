@@ -200,6 +200,9 @@ fn parse_response_line(
 /// Describes a failed spawn, naming the user's `executable` when that is what was run.
 fn spawn_context(label: &str, executable: Option<&Path>, err: &std::io::Error) -> String {
     let Some(path) = executable.map(Path::display) else {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return format!("spawning {label}: python3 not found on PATH");
+        }
         return format!("spawning {label}");
     };
     if err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -687,6 +690,13 @@ mod tests {
         let err = run_cmd(&script, "f", &s, &[vec![Value::UInt(1)]], DEFAULT_TIMEOUT).unwrap_err();
         let hint = format!("chmod +x {}", script.display());
         assert!(format!("{err:#}").contains(&hint), "{err:#}");
+    }
+
+    #[test]
+    fn python_driver_names_a_missing_python3() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let message = spawn_context("python driver", None, &missing);
+        assert!(message.contains("python3"), "{message}");
     }
 
     #[cfg(unix)]
