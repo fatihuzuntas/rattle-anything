@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use crate::cli::{EXIT_FAIL, EXIT_PASS, EXIT_USAGE, Global, RecordArgs};
-use crate::manifest::{LOCK_FILE, Lock, Manifest};
-use crate::model::{CASES_FILE, OriginalOutcome, Value, write_cases};
+use crate::manifest::{LOCK_FILE, Lock, MANIFEST_FILE, Manifest};
+use crate::model::{CASES_FILE, Case, OriginalOutcome, Value, write_cases};
 use crate::{domain, drivers, report};
 
 /// Implements the `record` subcommand.
@@ -124,6 +124,9 @@ pub fn run_with_timeout(global: &Global, args: &RecordArgs, base: Duration) -> R
         .filter(|c| matches!(c.outcome, OriginalOutcome::Ok(_)))
         .count();
     let error_count = first.len() - ok_count;
+    if let Some(warning) = all_errors_warning(&first) {
+        eprintln!("warning: {warning}");
+    }
     let exhaustive =
         args.exhaustive || domain::domain_size(&manifest.sig) == Some(first.len() as u128);
 
@@ -181,6 +184,22 @@ pub fn check_lock(dir: &Path, manifest: &Manifest) -> Result<Vec<&'static str>> 
     Ok(lock.stale_fields(&current))
 }
 
+/// Describes a recording in which every case is an error: any port that always fails matches it.
+fn all_errors_warning(cases: &[Case]) -> Option<String> {
+    let OriginalOutcome::Error(first) = &cases.first()?.outcome else {
+        return None;
+    };
+    cases
+        .iter()
+        .all(|c| matches!(c.outcome, OriginalOutcome::Error(_)))
+        .then(|| {
+            format!(
+                "all {} cases are errors (first: {first:?}); check `sig` and `fn` in {MANIFEST_FILE}",
+                cases.len()
+            )
+        })
+}
+
 fn format_args(args: &[Value]) -> String {
     args.iter()
         .map(Value::to_string)
@@ -203,7 +222,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use crate::manifest::{MANIFEST_FILE, SourceLang};
+    use crate::manifest::SourceLang;
     use crate::model::read_cases;
 
     fn write_project(
@@ -276,6 +295,35 @@ mod tests {
         assert_eq!(lock.seed, 11);
         assert!(check_lock(temp.path(), &manifest).unwrap().is_empty());
         assert!(!temp.path().join("original/__pycache__").exists());
+    }
+
+    fn case(x: u64, outcome: OriginalOutcome) -> Case {
+        Case {
+            func: "f".to_owned(),
+            args: vec![Value::UInt(x)],
+            outcome,
+        }
+    }
+
+    #[test]
+    fn warns_when_every_case_is_an_error() {
+        let cases = [
+            case(0, OriginalOutcome::Error("TypeError".to_owned())),
+            case(1, OriginalOutcome::Error("ValueError".to_owned())),
+        ];
+        let warning = all_errors_warning(&cases).unwrap();
+        for part in ["all 2 cases", "TypeError", "`sig`", "`fn`"] {
+            assert!(warning.contains(part), "{warning}");
+        }
+    }
+
+    #[test]
+    fn does_not_warn_when_some_case_is_ok() {
+        let error = case(0, OriginalOutcome::Error("ZeroDivisionError".to_owned()));
+        let ok = case(1, OriginalOutcome::Ok(Value::UInt(1)));
+        assert_eq!(all_errors_warning(&[error.clone(), ok.clone()]), None);
+        assert_eq!(all_errors_warning(&[ok, error]), None);
+        assert_eq!(all_errors_warning(&[]), None);
     }
 
     #[test]
