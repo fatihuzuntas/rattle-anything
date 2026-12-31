@@ -28,6 +28,6 @@ body:
     id: version
     attributes:
       label: Version and system
-      placeholder: rattle-anything 0.1.0, rustc 1.88.0, Ubuntu 24.04, fake worker
+      placeholder: rattle-anything 0.2.0, rustc 1.88.0, Ubuntu 24.04, fake worker
     validations:
       required: true
