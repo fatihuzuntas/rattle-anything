@@ -580,7 +580,7 @@ impl TempDir {
             .with_context(|| format!("resolving {}", parent.display()))?;
         let id = format!("rattle-anything-{}", nonce());
         let path = parent.join(&id);
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -986,6 +986,8 @@ impl Harness {
         // 133 is not one; through the SSH shell a signal arrives as 128 + signal and cannot be
         // told from such an exit, which the core-only port and generated harness have no way
         // to make.
+        #[cfg(windows)]
+        const STATUS_STACK_OVERFLOW: i32 = 0xc000_00fd_u32 as i32;
         let outcome = match runtime {
             Runtime::Ssh => match code {
                 Some(255) => {
@@ -1018,6 +1020,8 @@ impl Harness {
             Runtime::Fake => match (signal, code) {
                 (_, Some(101)) => Some(Outcome::Abort),
                 (Some(signal @ (7 | 8 | 11)), _) => Some(Outcome::Crash(signal)),
+                #[cfg(windows)]
+                (_, Some(STATUS_STACK_OVERFLOW)) => Some(Outcome::Overflow),
                 (Some(6), _) if stderr.contains("has overflowed its stack") => {
                     Some(Outcome::Overflow)
                 }
@@ -1112,8 +1116,10 @@ fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::model::{Value, wire_args};
 
+    #[cfg(unix)]
     fn facts() -> WorkerFacts {
         WorkerFacts {
             revision: "0".repeat(40),
@@ -1497,7 +1503,13 @@ while IFS= read -r input; do printf 'ok %s\n' "$input"; done"#;
         assert!(check_compiler(&root, &base, &expected).is_ok());
         fs::write(copy.join("rattle"), "another compiler").unwrap();
         let error = check_compiler(&root, &base, &expected).unwrap_err();
-        assert!(error.0.contains("rattle+/rattle has sha256"), "{error}");
+        assert!(
+            error
+                .0
+                .replace('\\', "/")
+                .contains("rattle+/rattle has sha256"),
+            "{error}"
+        );
         fs::write(copy.join("rattle"), "compiler").unwrap();
         fs::write(root.join("build/rattle"), "changed").unwrap();
         assert!(check_compiler(&root, &base, &expected).is_err());

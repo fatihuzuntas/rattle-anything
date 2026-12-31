@@ -1,5 +1,7 @@
 //! Checks on `scripts/worker/`, which run on a rented server and cannot be tested there from CI.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

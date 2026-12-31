@@ -1405,16 +1405,13 @@ mod tests {
         project.accept().unwrap();
         let dir = project.path().to_str().unwrap();
         // The Rattle root holds no module: staging would exit 3, so 2 means nothing was staged.
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
         let manifest =
             fs::read_to_string(project.path().join(crate::manifest::MANIFEST_FILE)).unwrap();
         for pin in ["", "rattle_rev = \"abcdef1\"\n", "rattle_rev = \"xyz\"\n"] {
             fs::write(
                 project.path().join(crate::manifest::MANIFEST_FILE),
                 format!(
-                    "{manifest}\n[workers.box]\nkind = \"local\"\nrattle_root = \"{}\"\n{pin}",
-                    root.display()
+                    "{manifest}\n[workers.box]\nkind = \"local\"\nrattle_root = \"/nonexistent/rattle-root\"\n{pin}"
                 ),
             )
             .unwrap();

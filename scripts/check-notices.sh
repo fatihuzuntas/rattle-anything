@@ -37,16 +37,16 @@ for folder in ('src', 'templates', 'examples', 'skills', 'scripts/worker'):
         text = path.read_bytes().decode('utf-8', errors='replace')
         for number, line in enumerate(text.splitlines(), 1):
             if folder == 'skills' and licence_key.match(line):
-                errors.append(f'{path}:{number}: licence frontmatter in skills')
+                errors.append(f'{name}:{number}: licence frontmatter in skills')
             if (name, line) in allowed:
                 continue
             header = adapted.fullmatch(line) if folder == 'src' else None
             if header:
                 headers[(name, header.group(1))] += 1
             elif 'adapted from' in line.lower():
-                errors.append(f'{path}:{number}: unrecognized adapted header')
+                errors.append(f'{name}:{number}: unrecognized adapted header')
             elif markers.search(line):
-                errors.append(f'{path}:{number}: unlisted attribution marker')
+                errors.append(f'{name}:{number}: unlisted attribution marker')
 if headers != listed:
     errors.append(f'adapted headers and notice rows differ: headers={dict(headers)}, rows={dict(listed)}')
 if any(count != 1 for count in listed.values()) or any(count != 1 for count in headers.values()):
@@ -55,6 +55,7 @@ if errors:
     sys.exit('\n'.join(errors))
 PY
 package_list=$(cargo package --list --allow-dirty)
+package_list=$(printf '%s\n' "$package_list" | tr -d '\r' | tr '\\' '/')
 for required in LICENSE LICENSES/Apache-2.0.txt THIRD_PARTY_NOTICES.md; do
     if ! printf '%s\n' "$package_list" | grep -Fx "$required" >/dev/null; then
         printf 'missing package file: %s\n' "$required" >&2
