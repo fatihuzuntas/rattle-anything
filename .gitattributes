@@ -1,2 +1,9 @@
 # The SHA256SUMS files cover the exact bytes.
 evidence/** -text
+
+# Tests compare generated files and example sources byte for byte.
+examples/** text=auto eol=lf
+templates/** text=auto eol=lf
+tests/golden/** text=auto eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf
+*.sh text eol=lf

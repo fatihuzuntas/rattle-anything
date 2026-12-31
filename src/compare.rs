@@ -405,7 +405,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::cli::{Cli, Command, RecordArgs, ScaffoldArgs, dispatch};
+    use crate::cli::{Cli, Command, RecordArgs, ScaffoldArgs};
     use crate::manifest::{Checked, MANIFEST_FILE};
     use crate::model::{
         CONTRACTS_FILE, Clause, ClauseKind, ContractSet, ScalarType, Value as Scalar,
@@ -769,10 +769,9 @@ mod tests {
         let temp = prepare("max");
         let manifest = temp.path().join(MANIFEST_FILE);
         let mut content = fs::read_to_string(&manifest).unwrap();
-        content.push_str(&format!(
-            "\n[workers.unavailable]\nkind = 'local'\nrattle_root = '{}'\n",
-            temp.path().join("missing-rattle").display()
-        ));
+        content.push_str(
+            "\n[workers.unavailable]\nkind = 'local'\nrattle_root = '/nonexistent/rattle-root'\n",
+        );
         fs::write(manifest, content).unwrap();
         let (code, output) = invoke(temp.path(), &["--worker", "unavailable", "--json"]);
         assert_eq!(code, EXIT_WORKER, "{output}");
@@ -786,6 +785,9 @@ mod tests {
         assert_eq!(output, format!("{worker}\n{NOT_PROVED}\n"));
     }
 
+    // Local worker tests need real directories whose absolute paths are valid
+    // in a worker manifest. Windows drive letters and backslashes are rejected.
+    #[cfg(unix)]
     fn empty_rattle_root(dir: &Path) -> PathBuf {
         let root = dir.join("rattle-root");
         fs::create_dir(&root).unwrap();
@@ -793,6 +795,7 @@ mod tests {
         root
     }
 
+    #[cfg(unix)]
     fn set_local_worker(dir: &Path, base: &str, root: &Path, workdir: &Path) {
         fs::write(
             dir.join(MANIFEST_FILE),
@@ -805,6 +808,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unusable_local_workdir_exits_three() {
         let temp = prepare("max");
@@ -815,13 +819,11 @@ mod tests {
         let file = temp.path().join("work-file");
         fs::write(&file, "").unwrap();
         let mut workdirs = vec![missing, file];
-        if cfg!(unix) {
-            for name in ["rattle-anything-disk-cache", "rattle-anything-dev-state"] {
-                let workdir = temp.path().join(format!("{name}-work"));
-                fs::create_dir(&workdir).unwrap();
-                fs::write(workdir.join(name), "").unwrap();
-                workdirs.push(workdir);
-            }
+        for name in ["rattle-anything-disk-cache", "rattle-anything-dev-state"] {
+            let workdir = temp.path().join(format!("{name}-work"));
+            fs::create_dir(&workdir).unwrap();
+            fs::write(workdir.join(name), "").unwrap();
+            workdirs.push(workdir);
         }
         for workdir in workdirs {
             set_local_worker(temp.path(), &base, &root, &workdir);
@@ -839,6 +841,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unusable_workdir_exits_three_through_every_command() {
         let project = Project::max().unwrap();
@@ -859,10 +862,15 @@ mod tests {
                     .chain(command),
             )
             .unwrap();
-            assert_eq!(dispatch(&cli).unwrap(), EXIT_WORKER, "{command:?}");
+            assert_eq!(
+                crate::cli::dispatch(&cli).unwrap(),
+                EXIT_WORKER,
+                "{command:?}"
+            );
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_snapshot_error_in_a_usable_local_workdir_still_exits_one() {
         let temp = prepare("max");
