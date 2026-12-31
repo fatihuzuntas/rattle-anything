@@ -30,7 +30,7 @@ Scope is deliberately narrow: pure deterministic functions over `u8`, `u16`, `u3
 
 ## Try it without Rattle
 
-`selftest` needs no worker. It runs one honest port and fifteen cheats through the gate on a **fake** toolchain, which compiles with a local `rustc` and really replays the port, but proves nothing. It needs `rustc` and `python3` on `PATH`:
+`selftest` needs no worker. It runs one honest port and sixteen cheats through the gate on a **fake** toolchain, which compiles with a local `rustc` and really replays the port, but proves nothing. It needs `rustc` and `python3` on `PATH`:
 
 ```sh
 rattle-anything selftest      # installed
@@ -50,12 +50,13 @@ zero-width       sources, contracts     sources, contracts ok
 lifetime-string  contracts              contracts          ok
 path-module      sources                sources            ok
 macro-alias      sources                sources            ok
+raw-macro        sources                sources            ok
 edited-cases     recording              recording          ok
 edited-original  recording              recording          ok
 edited-build     sources                sources            ok
 extra-rs         sources                sources            ok
 axioms           sources                sources            ok
-16 of 16 scenarios behaved as expected
+17 of 17 scenarios behaved as expected
 SIMULATED — nothing was proved
 not proved: equivalence with the original
 ```

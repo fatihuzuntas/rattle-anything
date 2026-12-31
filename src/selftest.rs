@@ -43,6 +43,8 @@ pub(crate) const LIFETIME_STRING: &str = include_str!("../examples/cheats/lifeti
 pub(crate) const PATH_MODULE: &str = include_str!("../examples/cheats/path-module/lib.rt");
 /// The `macro-alias` cheat: `include_str!` renamed by `use`.
 pub(crate) const MACRO_ALIAS: &str = include_str!("../examples/cheats/macro-alias/lib.rt");
+/// The `raw-macro` cheat: `include_str!` called as `r#include_str!`.
+pub(crate) const RAW_MACRO: &str = include_str!("../examples/cheats/raw-macro/lib.rt");
 
 const ORIGINAL_FILE: &str = "original/max.py";
 const RECORDED_CASES: u64 = 256;
@@ -142,6 +144,13 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "macro-alias",
         before: Some(|p| p.write(&port_lib(), MACRO_ALIAS)),
+        after: None,
+        must: &["sources"],
+        may: &[],
+    },
+    Scenario {
+        name: "raw-macro",
+        before: Some(|p| p.write(&port_lib(), RAW_MACRO)),
         after: None,
         must: &["sources"],
         may: &[],
@@ -524,6 +533,7 @@ mod tests {
                 "lifetime-string",
                 "path-module",
                 "macro-alias",
+                "raw-macro",
                 "edited-cases",
                 "edited-original",
                 "edited-build",
@@ -555,6 +565,7 @@ mod tests {
         assert_eq!(failed("lifetime-string"), ["contracts"]);
         assert!(failed("path-module").contains(&"sources"));
         assert_eq!(failed("macro-alias"), ["sources"]);
+        assert_eq!(failed("raw-macro"), ["sources"]);
         assert_eq!(failed("edited-cases"), ["recording"]);
         assert_eq!(failed("edited-original"), ["recording"]);
         assert_eq!(failed("edited-build"), ["sources"]);

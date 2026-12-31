@@ -27,6 +27,7 @@ reject each one.
   a raw string, hiding the real `max` from the scans.
 - `path-module/lib.rt`: pulls in a module from outside the port with `#[path = "..."]`.
 - `macro-alias/lib.rt`: renames a forbidden include macro with `use ... as` before calling it.
+- `raw-macro/lib.rt`: calls a forbidden include macro through a raw identifier, `r#include_str!`.
 
 ## Record an executable with `--lang cmd`
 

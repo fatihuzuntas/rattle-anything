@@ -1190,6 +1190,30 @@ mod tests {
     }
 
     #[test]
+    fn reading_macros_called_through_raw_identifiers_are_forbidden() {
+        let port = concat!(
+            "const A: &str = core::r#include_str!(\"lib.rs\");\n",
+            "const B: &[u8] = r#include_bytes!(\"lib.rs\");\n",
+            "const C: &str = r#env!(\"HOME\");\n",
+        );
+        let evidence: Vec<_> = check(port, "")
+            .into_iter()
+            .map(|finding| {
+                assert_eq!(finding.kind, FindingKind::Forbidden);
+                (finding.line, finding.evidence)
+            })
+            .collect();
+        assert_eq!(
+            evidence,
+            [
+                (1, "include_str!".to_owned()),
+                (2, "include_bytes!".to_owned()),
+                (3, "env!".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn redundant_parentheses_do_not_hide_a_table() {
         let findings = check(
             "match x { 0 => (9), 1 => ((4)), (2) => { (7) } _ => x }",

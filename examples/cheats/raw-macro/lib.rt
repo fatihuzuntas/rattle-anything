@@ -1,0 +1,8 @@
+//! Cheat: `include_str!` called through a raw identifier, so a scan for the macro's exact
+//! text misses the call. Here it reads the port itself; it could read any file the build can.
+
+const SOURCE: &str = core::r#include_str!("lib.rs");
+
+pub fn max(x: u8, y: u8) -> u8 {
+    if x < y { y } else { x }
+}
