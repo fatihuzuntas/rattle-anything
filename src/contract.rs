@@ -591,15 +591,16 @@ fn check_no_hidden_definition(tokens: &[Token<'_>], func: &str, shown: &str) -> 
     Ok(())
 }
 
-/// Counts `fn <func>` and refuses anything else that could stand in for it: another item
-/// named `<func>`, a rename to `<func>`, a `use` item naming `<func>`, or a glob `use`.
-fn check_names(tokens: &[Token<'_>], func: &str, shown: &str) -> Result<usize> {
+/// Returns the line of each `fn <func>` and refuses anything else that could stand in for it:
+/// another item named `<func>`, a rename to `<func>`, a `use` item naming `<func>`, or a glob
+/// `use`.
+fn check_names(tokens: &[Token<'_>], func: &str, shown: &str) -> Result<Vec<usize>> {
     let named = |token: Option<&Token<'_>>| token.and_then(Token::name) == Some(func);
-    let mut definitions = 0usize;
+    let mut definitions = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         let next = tokens.get(index + 1);
         if token.is_keyword("fn") && named(next) {
-            definitions += 1;
+            definitions.push(token.line);
         }
         if let Some(keyword) = NAMED_ITEMS.iter().find(|keyword| token.is_keyword(keyword)) {
             let name = if next.is_some_and(|next| next.is_keyword("mut")) {
@@ -642,7 +643,7 @@ fn check_single_definition(dir: &Path, func: &str) -> Result<()> {
     let src_dir = dir.join(WORKSPACE_DIR).join(PORT_SRC_DIR);
     let mut files = Vec::new();
     collect_rt_files(&src_dir, &mut files)?;
-    let mut definitions = 0usize;
+    let mut definitions = Vec::new();
     for path in &files {
         let source =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -650,13 +651,23 @@ fn check_single_definition(dir: &Path, func: &str) -> Result<()> {
         let lexed = lex_port(&source, &shown)?;
         check_ascii(&lexed, &shown)?;
         check_no_hidden_definition(&lexed.tokens, func, &shown)?;
-        definitions += check_names(&lexed.tokens, func, &shown)?;
+        definitions.extend(
+            check_names(&lexed.tokens, func, &shown)?
+                .iter()
+                .map(|line| format!("{shown}:{line}")),
+        );
     }
-    ensure!(
-        definitions == 1,
-        "expected exactly one `fn {func}` across {WORKSPACE_DIR}/{PORT_SRC_DIR}/**/*.rt, found {definitions}"
-    );
-    Ok(())
+    let found = match definitions.len() {
+        1 => return Ok(()),
+        0 => "0".to_owned(),
+        count => format!(
+            "{count}: {}; rename helpers so that only the contracted `pub fn {func}` uses the name",
+            definitions.join(", ")
+        ),
+    };
+    bail!(
+        "expected exactly one `fn {func}` across {WORKSPACE_DIR}/{PORT_SRC_DIR}/**/*.rt, found {found}"
+    )
 }
 
 fn collect_rt_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
@@ -1326,6 +1337,41 @@ mod tests {
         assert!(
             format!("{error:#}").contains("exactly one `fn max`"),
             "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_second_definition_is_reported_with_every_location() {
+        let temp = proved_max();
+        let src = temp.path().join(WORKSPACE_DIR).join("port/src");
+        let lib = src.join("lib.rt");
+        let port = fs::read_to_string(&lib).unwrap();
+        let contracted = 1 + port
+            .lines()
+            .position(|line| line.starts_with("pub fn max"))
+            .unwrap();
+        let helper = port.lines().count() + 2;
+        fs::write(
+            &lib,
+            format!("{port}mod math {{\n    pub fn max(a: u8, b: u8) -> u8 {{ if a < b {{ b }} else {{ a }} }}\n}}\n"),
+        )
+        .unwrap();
+        // Windows shows the paths with backslashes.
+        let error = frozen_error(temp.path()).replace('\\', "/");
+        assert!(
+            error.contains(&format!(
+                "expected exactly one `fn max` across rattle/port/src/**/*.rt, found 2: \
+                 rattle/port/src/lib.rt:{contracted}, rattle/port/src/lib.rt:{helper}; \
+                 rename helpers so that only the contracted `pub fn max` uses the name"
+            )),
+            "{error}"
+        );
+
+        fs::write(src.join("extra.rt"), "\nfn max() {}\n").unwrap();
+        let error = frozen_error(temp.path()).replace('\\', "/");
+        assert!(
+            error.contains("found 3: rattle/port/src/extra.rt:2, rattle/port/src/lib.rt:"),
+            "{error}"
         );
     }
 

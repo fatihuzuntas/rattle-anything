@@ -614,7 +614,12 @@ fn check_sources(
         findings
             .iter()
             .filter(|finding| finding.kind == FindingKind::Forbidden)
-            .map(|finding| format!("{} (forbidden in the port)", describe(finding))),
+            .map(|finding| {
+                let reason = forbidden_reason(&finding.evidence)
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default();
+                format!("{} (forbidden in the port{reason})", describe(finding))
+            }),
     );
     if problems.is_empty() {
         Check::pass(
@@ -722,6 +727,21 @@ fn check_verdict(
                 ),
             )
         }
+    }
+}
+
+/// Why a token is refused, for the tokens that honest code can use as an ordinary name.
+fn forbidden_reason(evidence: &str) -> Option<&'static str> {
+    match evidence {
+        "std" => Some(
+            "it is a core-only crate, and `std` is refused as any identifier; \
+             use `core`, and rename a variable called `std`",
+        ),
+        "macro_rules" => Some(
+            "a macro could hide code from the checks, and `macro_rules` is refused as any \
+             identifier; write the code out",
+        ),
+        _ => None,
     }
 }
 
@@ -1398,11 +1418,30 @@ mod tests {
     fn port_may_not_name_the_recording_or_use_forbidden_tokens() {
         let project = accepted();
         let port = project.read(&port_lib()).unwrap();
-        for (extra, evidence) in [
-            ("const R: &str = \"cases.jsonl\";\n", "cases.jsonl"),
-            ("const R: &str = include_str!(\"x\");\n", "include_str!"),
-            ("unsafe fn f() {}\n", "unsafe"),
-            ("extern \"C\" { fn g(); }\n", "extern"),
+        for (extra, finding) in [
+            (
+                "const R: &str = \"cases.jsonl\";\n",
+                "cases.jsonl (forbidden in the port)",
+            ),
+            (
+                "const R: &str = include_str!(\"x\");\n",
+                "include_str! (forbidden in the port)",
+            ),
+            ("unsafe fn f() {}\n", "unsafe (forbidden in the port)"),
+            (
+                "extern \"C\" { fn g(); }\n",
+                "extern (forbidden in the port)",
+            ),
+            (
+                "fn h() -> u8 { let std = 2u8; std }\n",
+                "std (forbidden in the port: it is a core-only crate, and `std` is refused as \
+                 any identifier; use `core`, and rename a variable called `std`)",
+            ),
+            (
+                "macro_rules! m { () => {} }\n",
+                "macro_rules (forbidden in the port: a macro could hide code from the checks, and \
+                 `macro_rules` is refused as any identifier; write the code out)",
+            ),
         ] {
             project
                 .write(&port_lib(), &format!("{port}{extra}"))
@@ -1418,9 +1457,7 @@ mod tests {
             let check = check_sources(project.path(), &manifest, &inventory, &findings);
             assert_eq!(check.status, Status::Fail, "{extra}");
             assert!(
-                check
-                    .detail
-                    .contains(&format!(": {evidence} (forbidden in the port)")),
+                check.detail.contains(&format!(": {finding}")),
                 "{}",
                 check.detail
             );
