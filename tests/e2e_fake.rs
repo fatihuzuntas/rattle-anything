@@ -131,19 +131,33 @@ fn prove_errors_end_with_the_honesty_line() {
     }
 }
 
-fn pipeline(name: &str, sig: &str) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+fn pipeline(name: &str) {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join(name);
+    let manifest = fs::read_to_string(example.join("rattle-anything.toml")).unwrap();
+    let table: toml::Table = manifest.parse().unwrap();
+    let field = |key: &str| table[key].as_str().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
-    let file = format!("original/{name}.py");
     invoke(
         temp.path(),
         &[
-            "init", "project", "--lang", "python", "--file", &file, "--fn", name, "--sig", sig,
+            "init",
+            "project",
+            "--lang",
+            "python",
+            "--file",
+            field("file"),
+            "--fn",
+            field("fn"),
+            "--sig",
+            field("sig"),
         ],
         0,
     );
-    let example = root.join("examples").join(name);
+    let generated = fs::read_to_string(project.join("rattle-anything.toml")).unwrap();
+    assert_eq!(generated, manifest);
     copy_tree(&example.join("original"), &project.join("original"));
     copy_tree(&example.join("rattle/port"), &project.join("rattle/port"));
     for args in [
@@ -174,17 +188,22 @@ fn pipeline(name: &str, sig: &str) {
 
 #[test]
 fn max_pipeline() {
-    pipeline("max", "(x: u8, y: u8) -> u8");
+    pipeline("max");
+}
+
+#[test]
+fn max64_pipeline() {
+    pipeline("max64");
 }
 
 #[test]
 fn div_pipeline() {
-    pipeline("div", "(x: u8, y: u8) -> u8");
+    pipeline("div");
 }
 
 #[test]
 fn cap_pipeline() {
-    pipeline("cap", "(x: u8) -> u8");
+    pipeline("cap");
 }
 
 #[test]
