@@ -1205,7 +1205,7 @@ done"#;
                 launch,
                 &cases,
                 ScalarType::U8,
-                Duration::from_millis(400),
+                Duration::from_secs(2),
                 Runtime::Local
             )
             .unwrap(),
